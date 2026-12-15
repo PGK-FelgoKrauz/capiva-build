@@ -1,14 +1,16 @@
 name: Build CapivaOS IdeaPad 100S OTA
 on:
+  schedule:
+    - cron: '0 */12 * * *'
   workflow_dispatch:
     inputs:
       base_iso_url:
-        description: 'URL directa de la nueva ISO base de lineage-pc-microg'
-        required: true
+        description: 'URL directa de la ISO base (vacío = autodetección SourceForge)'
+        required: false
         type: string
       release_tag:
-        description: 'Etiqueta de versión (ej. v7-20261215)'
-        required: true
+        description: 'Etiqueta de versión (vacío = autodetección)'
+        required: false
         type: string
 
 permissions:
@@ -19,18 +21,43 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Detectar última ISO base en SourceForge (capivaos)
+        id: detect
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ISO_URL="${{ inputs.base_iso_url }}"
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$ISO_URL" ]; then
+            RSS=$(curl -fsSL "https://sourceforge.net/projects/capivaos/rss?path=/android-17")
+            ISO_URL=$(echo "$RSS" | python3 -c 'import sys,re; m=re.findall(r"https://sourceforge\.net/projects/capivaos/files/[^<\"]*lineage-pc-microg[^<\"]*\.iso/download", sys.stdin.read()); print(m[0] if m else "")')
+            TAG=$(echo "$ISO_URL" | sed -E 's#.*/([^/]+)\.iso/download#\1#')
+          fi
+          if [ -z "$ISO_URL" ]; then
+            echo "No se encontró ninguna ISO lineage-pc-microg en SourceForge"; echo "should_build=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "La versión $TAG ya está compilada y publicada."; echo "should_build=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "Nueva versión detectada: $TAG ($ISO_URL)"
+          echo "iso_url=$ISO_URL" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
       - name: Instalar dependencias de compilación e ISO
+        if: steps.detect.outputs.should_build == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
             xorriso e2fsprogs squashfs-tools erofs-utils python3 curl git cpio kmod mtools
       - name: Compilar kernel y generar artefactos OTA
-        run: ./scripts/build-release.sh "${{ inputs.base_iso_url }}"
+        if: steps.detect.outputs.should_build == 'true'
+        run: ./scripts/build-release.sh "${{ steps.detect.outputs.iso_url }}"
       - name: Publicar Release en GitHub
+        if: steps.detect.outputs.should_build == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag }}
-          name: "CapivaOS IdeaPad 100S ${{ inputs.release_tag }}"
+          tag_name: ${{ steps.detect.outputs.tag }}
+          name: "CapivaOS IdeaPad 100S ${{ steps.detect.outputs.tag }}"
           files: |
             work/dist/kernel
             work/dist/system.img
