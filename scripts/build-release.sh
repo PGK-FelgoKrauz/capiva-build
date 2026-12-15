@@ -4,8 +4,11 @@ set -euo pipefail
 BASE_ISO_URL="${1:?Falta URL de la ISO base de lineage-pc-microg}"
 RELEASE_TAG="${2:-$(date +%Y%m%d-%H%M)}"
 WORK_DIR="$(pwd)/work"
-mkdir -p "$WORK_DIR/out-kernel" "$WORK_DIR/dist" "$WORK_DIR/keys" "$WORK_DIR/apk-work"
+mkdir -p "$WORK_DIR/out-kernel" "$WORK_DIR/dist" "$WORK_DIR/keys" "$WORK_DIR/apk-work" "$WORK_DIR/iso-work"
 
+if [ -f "$WORK_DIR/out-kernel/arch/x86/boot/bzImage" ] && [ -d "$WORK_DIR/modules-install/lib/modules" ]; then
+  echo "[1-2/7] Usando kernel y módulos cacheados..."
+else
 echo "[1/7] Clonando kernel y aplicando parches IdeaPad 100S..."
 BASE_COMMIT=$(tr -d '[:space:]' < patches/kernel/BASE_COMMIT)
 git init "$WORK_DIR/kernel-pc"
@@ -28,6 +31,7 @@ echo "[2/7] Compilando bzImage y módulos..."
 make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" olddefconfig
 make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" -j"$(nproc)" bzImage modules
 make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" INSTALL_MOD_PATH="$WORK_DIR/modules-install" modules_install
+fi
 MOD_REL_DIR=$(find "$WORK_DIR/modules-install/lib/modules" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 
 echo "[3/7] Descargando ISO base..."
