@@ -39,7 +39,7 @@ xorriso -osirrox on -indev "$WORK_DIR/remastered-kernel.iso" \
 
 debugfs -w -R "dump /system/system_ext/priv-app/PcInstaller/PcInstaller.apk $WORK_DIR/apk-work/orig.apk" "$WORK_DIR/system.img"
 
-python3 - "$WORK_DIR/apk-work" << 'PYEOF'
+python3 - "$WORK_DIR/apk-work" << 'INNER_PY'
 import sys, zipfile, zlib, hashlib
 from pathlib import Path
 
@@ -62,7 +62,7 @@ with zipfile.ZipFile(work / "orig.apk", "r") as zin, \
         if item.filename == "resources.arsc" or item.filename.endswith(".so"):
             item.compress_type = zipfile.ZIP_STORED
         zout.writestr(item, data)
-PYEOF
+INNER_PY
 
 curl -fL "https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security/platform.pk8?format=TEXT" | base64 -d > "$WORK_DIR/apk-work/platform.pk8"
 curl -fL "https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security/platform.x509.pem?format=TEXT" | base64 -d > "$WORK_DIR/apk-work/platform.x509.pem"
