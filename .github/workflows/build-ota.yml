@@ -1,0 +1,38 @@
+name: Build CapivaOS IdeaPad 100S OTA
+on:
+  workflow_dispatch:
+    inputs:
+      base_iso_url:
+        description: 'URL directa de la nueva ISO base de lineage-pc-microg'
+        required: true
+        type: string
+      release_tag:
+        description: 'Etiqueta de versión (ej. v7-20261215)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar dependencias de compilación e ISO
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
+            xorriso e2fsprogs squashfs-tools erofs-utils python3 curl git cpio kmod mtools
+      - name: Compilar kernel y generar artefactos OTA
+        run: ./scripts/build-release.sh "${{ inputs.base_iso_url }}"
+      - name: Publicar Release en GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: "CapivaOS IdeaPad 100S ${{ inputs.release_tag }}"
+          files: |
+            work/dist/kernel
+            work/dist/system.img
+            work/dist/SHA256SUMS.txt
+            work/dist/lineage-pc-microg-ideapad100s.iso
