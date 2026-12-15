@@ -15,6 +15,15 @@ git -C "$WORK_DIR/kernel-pc" checkout FETCH_HEAD
 git -C "$WORK_DIR/kernel-pc" apply "$(pwd)/patches/kernel/0001-ideapad100s-surface-bore.patch"
 cp patches/kernel/ideapad100s_defconfig "$WORK_DIR/out-kernel/.config"
 
+if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
+  echo "$PC_SECUREBOOT_KEY_B64" | base64 -d > "$WORK_DIR/keys/pc-secureboot.key"
+  openssl x509 -inform DER -in keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der -out "$WORK_DIR/keys/pc-secureboot.crt"
+  cat "$WORK_DIR/keys/pc-secureboot.key" "$WORK_DIR/keys/pc-secureboot.crt" > "$WORK_DIR/keys/pc-secureboot.pem"
+  sed -i "s|^CONFIG_MODULE_SIG_KEY=.*|CONFIG_MODULE_SIG_KEY=\"$WORK_DIR/keys/pc-secureboot.pem\"|" "$WORK_DIR/out-kernel/.config"
+else
+  sed -i 's|^CONFIG_MODULE_SIG_KEY=.*|CONFIG_MODULE_SIG_KEY="certs/signing_key.pem"|' "$WORK_DIR/out-kernel/.config"
+fi
+
 echo "[2/7] Compilando bzImage y módulos..."
 make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" olddefconfig
 make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" -j"$(nproc)" bzImage modules
