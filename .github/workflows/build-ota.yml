@@ -43,15 +43,18 @@ jobs:
           echo "iso_url=$ISO_URL" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "should_build=true" >> "$GITHUB_OUTPUT"
-      - name: Instalar dependencias de compilación e ISO
+      - name: Instalar dependencias de compilación, ISO y firma APK
         if: steps.detect.outputs.should_build == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
-            xorriso e2fsprogs squashfs-tools erofs-utils python3 curl git cpio kmod mtools
+            xorriso e2fsprogs squashfs-tools erofs-utils python3 curl git cpio kmod mtools \
+            zstd apksigner default-jre-headless
       - name: Compilar kernel y generar artefactos OTA
         if: steps.detect.outputs.should_build == 'true'
-        run: ./scripts/build-release.sh "${{ steps.detect.outputs.iso_url }}"
+        env:
+          PC_SECUREBOOT_KEY_B64: ${{ secrets.PC_SECUREBOOT_KEY_B64 }}
+        run: ./scripts/build-release.sh "${{ steps.detect.outputs.iso_url }}" "${{ steps.detect.outputs.tag }}"
       - name: Publicar Release en GitHub
         if: steps.detect.outputs.should_build == 'true'
         uses: softprops/action-gh-release@v2
@@ -59,7 +62,41 @@ jobs:
           tag_name: ${{ steps.detect.outputs.tag }}
           name: "CapivaOS IdeaPad 100S ${{ steps.detect.outputs.tag }}"
           files: |
-            work/dist/kernel
-            work/dist/system.img
-            work/dist/SHA256SUMS.txt
+            work/dist/lineage-pc-update-*.tar
             work/dist/lineage-pc-microg-ideapad100s.iso
+            work/dist/SHA256SUMS.txt
+      - name: Actualizar catálogo updates.json en main
+        if: steps.detect.outputs.should_build == 'true'
+        run: |
+          python3 - << 'PYEOF'
+            import json, hashlib, subprocess, glob
+            tar_path = glob.glob('work/dist/lineage-pc-update-*-microg.tar')[0]
+            tar_name = tar_path.split('/')[-1]
+            tag = '${{ steps.detect.outputs.tag }}'
+            version = tar_name.replace('lineage-pc-update-', '').replace('-microg.tar', '')
+            props = subprocess.check_output(['debugfs', '-R', 'cat /system/build.prop', 'work/system.img'], text=True)
+            build_utc = next((l.split('=',1)[1].strip() for l in props.splitlines() if l.startswith('ro.system.build.date.utc=')), '0')
+            data = open(tar_path, 'rb').read()
+            catalog = {
+                'format': 1,
+                'updates': {
+                    'microg': {
+                        'version': version,
+                        'build': build_utc,
+                        'url': f'https://github.com/${{ github.repository }}/releases/download/{tag}/{tar_name}',
+                        'size': len(data),
+                        'sha256': hashlib.sha256(data).hexdigest()
+                    }
+                },
+                'patches': [],
+                'addons': []
+            }
+            with open('updates.json', 'w') as f:
+                json.dump(catalog, f, indent=2)
+                f.write('\n')
+          PYEOF
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add updates.json
+          git commit -m "Actualizar catálogo OTA updates.json (${{ steps.detect.outputs.tag }})"
+          git push

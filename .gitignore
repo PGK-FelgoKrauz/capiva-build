@@ -5,3 +5,5 @@ kernel/pc/
 external/linux-surface/
 device/pc/pc_x86_64/
 work/
+keys/pc-secureboot.key
+keys/pc-secureboot.pem
