@@ -89,7 +89,7 @@ INNER_PY
 curl -fL "https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security/platform.pk8?format=TEXT" | base64 -d > "$WORK_DIR/apk-work/platform.pk8"
 curl -fL "https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security/platform.x509.pem?format=TEXT" | base64 -d > "$WORK_DIR/apk-work/platform.x509.pem"
 
-APKSIGNER=$(find /usr/lib/android-sdk /opt/android-sdk -name "apksigner" 2>/dev/null | head -n1 || command -v apksigner)
+APKSIGNER=$(command -v apksigner)
 "$APKSIGNER" sign --key "$WORK_DIR/apk-work/platform.pk8" --cert "$WORK_DIR/apk-work/platform.x509.pem" \
   --out "$WORK_DIR/apk-work/patched.apk" "$WORK_DIR/apk-work/unsigned.apk"
 
