@@ -3,38 +3,47 @@ set -euo pipefail
 
 BASE_ISO_URL="${1:?Falta URL de la ISO base de lineage-pc-microg}"
 RELEASE_TAG="${2:-$(date +%Y%m%d-%H%M)}"
+BUILD_STAGE="${BUILD_STAGE:-all}"
 WORK_DIR="$(pwd)/work"
-mkdir -p "$WORK_DIR/out-kernel" "$WORK_DIR/dist" "$WORK_DIR/keys" "$WORK_DIR/apk-work" "$WORK_DIR/iso-work"
+mkdir -p "$WORK_DIR/kernel-out" "$WORK_DIR/dist" "$WORK_DIR/keys" "$WORK_DIR/apk-work" "$WORK_DIR/iso-work"
 
-if [ -f "$WORK_DIR/out-kernel/arch/x86/boot/bzImage" ] && [ -d "$WORK_DIR/modules-install/lib/modules" ]; then
-  echo "[1-2/7] Usando kernel y módulos cacheados..."
-else
-echo "[1/7] Clonando kernel y aplicando parches IdeaPad 100S..."
-BASE_COMMIT=$(tr -d '[:space:]' < patches/kernel/BASE_COMMIT)
-git init "$WORK_DIR/kernel-pc"
-git -C "$WORK_DIR/kernel-pc" remote add origin https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
-git -C "$WORK_DIR/kernel-pc" fetch --depth 1 origin "$BASE_COMMIT"
-git -C "$WORK_DIR/kernel-pc" checkout FETCH_HEAD
-git -C "$WORK_DIR/kernel-pc" apply "$(pwd)/patches/kernel/0001-ideapad100s-surface-bore.patch"
-cp patches/kernel/ideapad100s_defconfig "$WORK_DIR/out-kernel/.config"
+if [ "$BUILD_STAGE" = "all" ] || [ "$BUILD_STAGE" = "kernel" ]; then
+  if [ -f "$WORK_DIR/kernel-out/bzImage" ] && [ -d "$WORK_DIR/modules-install/lib/modules" ]; then
+    echo "[1-2/7] Usando kernel y módulos cacheados..."
+  else
+    mkdir -p "$WORK_DIR/out-kernel"
+    echo "[1/7] Clonando kernel y aplicando parches IdeaPad 100S..."
+    BASE_COMMIT=$(tr -d '[:space:]' < patches/kernel/BASE_COMMIT)
+    git init "$WORK_DIR/kernel-pc"
+    git -C "$WORK_DIR/kernel-pc" remote add origin https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+    git -C "$WORK_DIR/kernel-pc" fetch --depth 1 origin "$BASE_COMMIT"
+    git -C "$WORK_DIR/kernel-pc" checkout FETCH_HEAD
+    git -C "$WORK_DIR/kernel-pc" apply "$(pwd)/patches/kernel/0001-ideapad100s-surface-bore.patch"
+    cp patches/kernel/ideapad100s_defconfig "$WORK_DIR/out-kernel/.config"
 
-if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
-  echo "$PC_SECUREBOOT_KEY_B64" | base64 -d > "$WORK_DIR/keys/pc-secureboot.key"
-  openssl x509 -inform DER -in keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der -out "$WORK_DIR/keys/pc-secureboot.crt"
-  cat "$WORK_DIR/keys/pc-secureboot.key" "$WORK_DIR/keys/pc-secureboot.crt" > "$WORK_DIR/keys/pc-secureboot.pem"
-  sed -i "s|^CONFIG_MODULE_SIG_KEY=.*|CONFIG_MODULE_SIG_KEY=\"$WORK_DIR/keys/pc-secureboot.pem\"|" "$WORK_DIR/out-kernel/.config"
-else
-  sed -i 's|^CONFIG_MODULE_SIG_KEY=.*|CONFIG_MODULE_SIG_KEY="certs/signing_key.pem"|' "$WORK_DIR/out-kernel/.config"
+    if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
+      echo "$PC_SECUREBOOT_KEY_B64" | base64 -d > "$WORK_DIR/keys/pc-secureboot.key"
+      openssl x509 -inform DER -in keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der -out "$WORK_DIR/keys/pc-secureboot.crt"
+      cat "$WORK_DIR/keys/pc-secureboot.key" "$WORK_DIR/keys/pc-secureboot.crt" > "$WORK_DIR/keys/pc-secureboot.pem"
+      sed -i "s|^CONFIG_MODULE_SIG_KEY=.*|CONFIG_MODULE_SIG_KEY=\"$WORK_DIR/keys/pc-secureboot.pem\"|" "$WORK_DIR/out-kernel/.config"
+    else
+      sed -i 's|^CONFIG_MODULE_SIG_KEY=.*|CONFIG_MODULE_SIG_KEY="certs/signing_key.pem"|' "$WORK_DIR/out-kernel/.config"
+    fi
+
+    echo "[2/7] Compilando bzImage y módulos..."
+    make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" olddefconfig
+    make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" -j"$(nproc)" bzImage modules
+    make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" INSTALL_MOD_PATH="$WORK_DIR/modules-install" modules_install
+    cp "$WORK_DIR/out-kernel/arch/x86/boot/bzImage" "$WORK_DIR/kernel-out/bzImage"
+    rm -rf "$WORK_DIR/kernel-pc" "$WORK_DIR/out-kernel"
+  fi
+  [ "$BUILD_STAGE" = "kernel" ] && exit 0
 fi
 
-echo "[2/7] Compilando bzImage y módulos..."
-make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" olddefconfig
-make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" -j"$(nproc)" bzImage modules
-make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" INSTALL_MOD_PATH="$WORK_DIR/modules-install" modules_install
-fi
 MOD_REL_DIR=$(find "$WORK_DIR/modules-install/lib/modules" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 
 echo "[3/7] Descargando ISO base..."
+df -h "$WORK_DIR"
 curl -L "$BASE_ISO_URL" -o "$WORK_DIR/base.iso"
 
 echo "[4/7] Remasterizando ISO con kernel y módulos personalizados..."
@@ -43,9 +52,10 @@ git -C "$WORK_DIR/device_pc" apply "$(pwd)/patches/device/0002-remaster-use-debu
 python3 "$WORK_DIR/device_pc/iso/remaster_iso.py" \
   "$WORK_DIR/base.iso" \
   "$WORK_DIR/remastered-kernel.iso" \
-  --kernel "$WORK_DIR/out-kernel/arch/x86/boot/bzImage" \
+  --kernel "$WORK_DIR/kernel-out/bzImage" \
   --modules "$MOD_REL_DIR" \
   --work "$WORK_DIR/iso-work"
+rm -f "$WORK_DIR/base.iso"
 
 echo "[5/7] Inyectando Vendor_0002_Product_000e.idc y parcheando PcInstaller.apk en system.img..."
 xorriso -osirrox on -indev "$WORK_DIR/remastered-kernel.iso" \
@@ -124,13 +134,9 @@ if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
     "$OTA_TAR" \
     --system "$WORK_DIR/system.img" \
     --flavor microg \
-    --kernel "$WORK_DIR/out-kernel/arch/x86/boot/bzImage" \
+    --kernel "$WORK_DIR/kernel-out/bzImage" \
     --version "$VERSION_STAMP"
 fi
 
-echo "[7/7] Extrayendo artefactos y checksums..."
-xorriso -osirrox on -indev "$WORK_DIR/dist/lineage-pc-microg-ideapad100s.iso" \
-  -extract /lineage/kernel "$WORK_DIR/dist/kernel" \
-  -extract /lineage/system.img "$WORK_DIR/dist/system.img"
-
+echo "[7/7] Generando checksums..."
 sha256sum "$WORK_DIR/dist/"* > "$WORK_DIR/dist/SHA256SUMS.txt"

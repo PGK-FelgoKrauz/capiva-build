@@ -50,17 +50,36 @@ jobs:
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
             xorriso e2fsprogs squashfs-tools erofs-utils python3 curl git cpio kmod mtools \
             zstd apksigner default-jre-headless
-      - name: Cachear kernel y módulos compilados
+      - name: Liberar espacio en disco del runner
         if: steps.detect.outputs.should_build == 'true'
-        uses: actions/cache@v4
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android && df -h
+      - name: Restaurar caché de kernel y módulos
+        id: kernel-cache
+        if: steps.detect.outputs.should_build == 'true'
+        uses: actions/cache/restore@v4
         with:
           path: |
-            work/out-kernel/arch/x86/boot/bzImage
+            work/kernel-out/bzImage
             work/modules-install
           key: kernel-${{ hashFiles('patches/kernel/**') }}
-      - name: Compilar kernel y generar artefactos OTA
+      - name: Compilar kernel y módulos (si no hay caché)
+        if: steps.detect.outputs.should_build == 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
+        env:
+          BUILD_STAGE: kernel
+          PC_SECUREBOOT_KEY_B64: ${{ secrets.PC_SECUREBOOT_KEY_B64 }}
+        run: ./scripts/build-release.sh "${{ steps.detect.outputs.iso_url }}" "${{ steps.detect.outputs.tag }}"
+      - name: Guardar caché de kernel inmediatamente
+        if: steps.detect.outputs.should_build == 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/kernel-out/bzImage
+            work/modules-install
+          key: kernel-${{ hashFiles('patches/kernel/**') }}
+      - name: Remasterizar ISO y generar paquete OTA
         if: steps.detect.outputs.should_build == 'true'
         env:
+          BUILD_STAGE: package
           PC_SECUREBOOT_KEY_B64: ${{ secrets.PC_SECUREBOOT_KEY_B64 }}
         run: ./scripts/build-release.sh "${{ steps.detect.outputs.iso_url }}" "${{ steps.detect.outputs.tag }}"
       - name: Publicar Release en GitHub
