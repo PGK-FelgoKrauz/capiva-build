@@ -66,7 +66,25 @@ new = (
     "                             text=True).stdout"
 )
 assert old in s, "No se encontró read_props en make_update.py"
-p.write_text(s.replace(old, new, 1), encoding="utf-8")
+s = s.replace(old, new, 1)
+
+old_initrd = """def add_initrd(work):
+    scratch = work / 'initrd-work'
+    scratch.mkdir()
+    build_initrd(work / 'initrd.img', scratch)
+    shutil.rmtree(scratch)
+    return {'name': 'initrd.img', 'role': 'initrd', **describe(work / 'initrd.img')}"""
+new_initrd = """def add_initrd(work):
+    if os.environ.get('CAPIVA_INITRD_IMG'):
+        shutil.copy(os.environ['CAPIVA_INITRD_IMG'], work / 'initrd.img')
+        return {'name': 'initrd.img', 'role': 'initrd', **describe(work / 'initrd.img')}
+    scratch = work / 'initrd-work'
+    scratch.mkdir()
+    build_initrd(work / 'initrd.img', scratch)
+    shutil.rmtree(scratch)
+    return {'name': 'initrd.img', 'role': 'initrd', **describe(work / 'initrd.img')}"""
+assert old_initrd in s, "No se encontró add_initrd en make_update.py"
+p.write_text(s.replace(old_initrd, new_initrd, 1), encoding="utf-8")
 PATCH_PY
 
 if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
@@ -76,30 +94,23 @@ if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
 fi
 
 mkdir -p "$WORK_DIR/preflight"
-PC_SECUREBOOT_KEYS="$WORK_DIR/keys" python3 - "$WORK_DIR" << 'PREFLIGHT_PY'
-import os, sys
-from pathlib import Path
-
-work = Path(sys.argv[1])
-pre = work / "preflight"
-sys.path.insert(0, str(work / "device_pc/iso"))
-sys.path.insert(0, str(work / "device_pc/secureboot"))
-
-import make_update, remaster_iso, build_iso, secureboot
-
-# 1. Validar compilación estática de pc-init y empaquetado initrd.img
-info = make_update.add_initrd(pre)
-assert info["size"] > 0, "initrd.img de prueba vacío"
-print(f"[Pre-flight] build_initrd OK ({info['size']} bytes)")
-
-# 2. Validar claves Secure Boot, sbsign, sbverify y firma de manifiesto
-if os.environ.get("PC_SECUREBOOT_KEY_B64"):
-    keys = secureboot.require_keys(secureboot.find_keys_dir())
-    build_iso.sign(keys, work / "kernel-out/bzImage", pre / "kernel.signed")
-    make_update.sign_manifest(b'{"preflight":true}', pre)
-    assert (pre / "manifest.sig").stat().st_size > 0
-    print("[Pre-flight] Claves Secure Boot, sbsign, sbverify y openssl sign OK")
-PREFLIGHT_PY
+apksigner --version >/dev/null && echo "[Pre-flight] apksigner OK"
+if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
+  printf 'ro.system.build.date.utc=1700000000\nro.system.build.fingerprint=capiva/preflight\n' > "$WORK_DIR/preflight/build.prop"
+  printf 'dummy-initrd\n' > "$WORK_DIR/preflight/initrd.img"
+  truncate -s 266240 "$WORK_DIR/preflight/system.img"
+  CAPIVA_BUILD_PROP="$WORK_DIR/preflight/build.prop" \
+  CAPIVA_INITRD_IMG="$WORK_DIR/preflight/initrd.img" \
+  PC_SECUREBOOT_KEYS="$WORK_DIR/keys" \
+    python3 "$WORK_DIR/device_pc/iso/make_update.py" update \
+      "$WORK_DIR/preflight/test-ota.tar" \
+      --system "$WORK_DIR/preflight/system.img" \
+      --flavor microg \
+      --kernel "$WORK_DIR/kernel-out/bzImage" \
+      --version "20261216-0000"
+  tar -tf "$WORK_DIR/preflight/test-ota.tar"
+  echo "[Pre-flight] make_update.py end-to-end (sbsign/sbverify/zstd/openssl/tar) OK"
+fi
 rm -rf "$WORK_DIR/preflight"
 
 echo "[3/7] Descargando ISO base..."
@@ -108,7 +119,8 @@ curl -L "$BASE_ISO_URL" -o "$WORK_DIR/base.iso"
 
 echo "[4/7] Extrayendo system.img (EROFS)..."
 xorriso -osirrox on -indev "$WORK_DIR/base.iso" \
-  -extract /lineage/system.img "$WORK_DIR/system.img"
+  -extract /lineage/system.img "$WORK_DIR/system.img" \
+  -extract /lineage/initrd.img "$WORK_DIR/initrd.img"
 
 sudo mount -t erofs -o loop,ro "$WORK_DIR/system.img" "$WORK_DIR/sys-mnt"
 sudo rm -rf "$WORK_DIR/sys-root"
@@ -243,7 +255,7 @@ fi
 if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
   VERSION_STAMP=$(echo "$RELEASE_TAG" | grep -oE '[0-9]{8}-[0-9]{4}' || date +%Y%m%d-%H%M)
   OTA_TAR="$WORK_DIR/dist/lineage-pc-update-${VERSION_STAMP}-microg.tar"
-  CAPIVA_BUILD_PROP="$WORK_DIR/build.prop" PC_SECUREBOOT_KEYS="$WORK_DIR/keys" \
+  CAPIVA_BUILD_PROP="$WORK_DIR/build.prop" CAPIVA_INITRD_IMG="$WORK_DIR/initrd.img" PC_SECUREBOOT_KEYS="$WORK_DIR/keys" \
     python3 "$WORK_DIR/device_pc/iso/make_update.py" update \
     "$OTA_TAR" \
     --system "$WORK_DIR/system.img" \
