@@ -97,7 +97,14 @@ fi
 mkdir -p "$WORK_DIR/preflight"
 apksigner --version >/dev/null && echo "[Pre-flight] apksigner OK"
 mkdir -p "$WORK_DIR/preflight/erofs-dir" && printf "ok\n" > "$WORK_DIR/preflight/erofs-dir/f"
-mkfs.erofs -zlz4hc,12 "$WORK_DIR/preflight/erofs-test.img" "$WORK_DIR/preflight/erofs-dir" >/dev/null && echo "[Pre-flight] mkfs.erofs -zlz4hc,12 OK"
+if mkfs.erofs -zzstd,9 "$WORK_DIR/preflight/erofs-test.img" "$WORK_DIR/preflight/erofs-dir" >/dev/null 2>&1; then
+  EROFS_COMP="-zzstd,9"
+else
+  rm -f "$WORK_DIR/preflight/erofs-test.img"
+  mkfs.erofs -zlzma,6 "$WORK_DIR/preflight/erofs-test.img" "$WORK_DIR/preflight/erofs-dir" >/dev/null
+  EROFS_COMP="-zlzma,6"
+fi
+echo "[Pre-flight] mkfs.erofs $EROFS_COMP OK"
 if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
   printf 'ro.system.build.date.utc=1700000000\nro.system.build.fingerprint=capiva/preflight\n' > "$WORK_DIR/preflight/build.prop"
   printf 'dummy-initrd\n' > "$WORK_DIR/preflight/initrd.img"
@@ -222,7 +229,7 @@ print(f"Inyectados {len(modules)} módulos, IDC y PcInstaller.apk en sys-root.")
 EROFS_PY
 
 echo "[6/7] Reempaquetando system.img (EROFS), ISO final y paquete OTA oficial (.tar)..."
-sudo mkfs.erofs -zlz4hc,12 "$WORK_DIR/system.img" "$WORK_DIR/sys-root"
+sudo mkfs.erofs "$EROFS_COMP" "$WORK_DIR/system.img" "$WORK_DIR/sys-root"
 sudo chown "$(id -u):$(id -g)" "$WORK_DIR/system.img"
 sudo rm -rf "$WORK_DIR/sys-root"
 
