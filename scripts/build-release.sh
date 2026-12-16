@@ -165,7 +165,8 @@ rm -f "$WORK_DIR/base.iso"
 if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
   echo "$PC_SECUREBOOT_KEY_B64" | base64 -d > "$WORK_DIR/keys/pc-secureboot.key"
   openssl x509 -inform DER -in keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der -out "$WORK_DIR/keys/pc-secureboot.crt"
-  cp keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der "$WORK_DIR/keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der"
+  cp keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der "$WORK_DIR/keys/pc-secureboot.der"
+  cat "$WORK_DIR/keys/pc-secureboot.key" "$WORK_DIR/keys/pc-secureboot.crt" > "$WORK_DIR/keys/pc-secureboot.pem"
   VERSION_STAMP=$(echo "$RELEASE_TAG" | grep -oE '[0-9]{8}-[0-9]{4}' || date +%Y%m%d-%H%M)
   OTA_TAR="$WORK_DIR/dist/lineage-pc-update-${VERSION_STAMP}-microg.tar"
   PC_SECUREBOOT_KEYS="$WORK_DIR/keys" python3 "$WORK_DIR/device_pc/iso/make_update.py" update \
