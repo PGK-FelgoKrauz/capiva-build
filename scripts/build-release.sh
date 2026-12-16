@@ -90,11 +90,14 @@ PATCH_PY
 if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
   echo "$PC_SECUREBOOT_KEY_B64" | base64 -d > "$WORK_DIR/keys/pc-secureboot.key"
   cp keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der "$WORK_DIR/keys/pc-secureboot.der"
-  openssl x509 -inform DER -in "$WORK_DIR/keys/pc-secureboot.der" -out "$WORK_DIR/keys/pc-secureboot.pem"
+  openssl x509 -inform DER -in "$WORK_DIR/keys/pc-secureboot.der" -out "$WORK_DIR/keys/pc-secureboot.crt"
+  cat "$WORK_DIR/keys/pc-secureboot.key" "$WORK_DIR/keys/pc-secureboot.crt" > "$WORK_DIR/keys/pc-secureboot.pem"
 fi
 
 mkdir -p "$WORK_DIR/preflight"
 apksigner --version >/dev/null && echo "[Pre-flight] apksigner OK"
+mkdir -p "$WORK_DIR/preflight/erofs-dir" && printf "ok\n" > "$WORK_DIR/preflight/erofs-dir/f"
+mkfs.erofs -zlz4hc,12 "$WORK_DIR/preflight/erofs-test.img" "$WORK_DIR/preflight/erofs-dir" >/dev/null && echo "[Pre-flight] mkfs.erofs -zlz4hc,12 OK"
 if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
   printf 'ro.system.build.date.utc=1700000000\nro.system.build.fingerprint=capiva/preflight\n' > "$WORK_DIR/preflight/build.prop"
   printf 'dummy-initrd\n' > "$WORK_DIR/preflight/initrd.img"
@@ -231,7 +234,7 @@ fi
 
 ISO_KERNEL="$WORK_DIR/kernel-out/bzImage"
 if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
-  sbsign --key "$WORK_DIR/keys/pc-secureboot.key" --cert "$WORK_DIR/keys/pc-secureboot.pem" \
+  sbsign --key "$WORK_DIR/keys/pc-secureboot.key" --cert "$WORK_DIR/keys/pc-secureboot.crt" \
     --output "$WORK_DIR/kernel-signed" "$WORK_DIR/kernel-out/bzImage"
   ISO_KERNEL="$WORK_DIR/kernel-signed"
 fi
