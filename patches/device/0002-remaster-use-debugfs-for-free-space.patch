@@ -1,0 +1,6 @@
+diff --git a/iso/remaster_iso.py b/iso/remaster_iso.py
+--- a/iso/remaster_iso.py
++++ b/iso/remaster_iso.py
+@@ -132 +132 @@
+-    head = run(['dumpe2fs', '-h', str(image)], stderr=subprocess.DEVNULL)
++    head = run(['debugfs', '-R', 'stats', str(image)])
