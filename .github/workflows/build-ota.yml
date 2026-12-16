@@ -49,7 +49,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
             xorriso e2fsprogs squashfs-tools erofs-utils python3 curl git cpio kmod mtools \
-            zstd apksigner default-jre-headless
+            zstd apksigner default-jre-headless python3-pil sbsigntool dosfstools grub-common grub-efi-amd64-bin fonts-dejavu-core openssl
       - name: Liberar espacio en disco del runner
         if: steps.detect.outputs.should_build == 'true'
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android && df -h

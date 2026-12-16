@@ -42,12 +42,17 @@ fi
 
 MOD_REL_DIR=$(find "$WORK_DIR/modules-install/lib/modules" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 
+echo "[Pre-flight] Clonando herramientas upstream y verificando dependencias..."
+rm -rf "$WORK_DIR/device_pc"
+git clone --depth 1 https://github.com/mateusseiboth/android_device_pc_x86_64.git "$WORK_DIR/device_pc"
+for bin in xorriso mkfs.erofs apksigner sbsign depmod openssl; do command -v "$bin" >/dev/null || { echo "Falta binario: $bin"; exit 1; }; done
+python3 -c "import sys; sys.path.insert(0, '$WORK_DIR/device_pc/iso'); import make_update, remaster_iso; print('Dependencias Python OK')"
+
 echo "[3/7] Descargando ISO base..."
 df -h "$WORK_DIR"
 curl -L "$BASE_ISO_URL" -o "$WORK_DIR/base.iso"
 
 echo "[4/7] Extrayendo system.img (EROFS) y clonando herramientas upstream..."
-git clone --depth 1 https://github.com/mateusseiboth/android_device_pc_x86_64.git "$WORK_DIR/device_pc"
 xorriso -osirrox on -indev "$WORK_DIR/base.iso" \
   -extract /lineage/system.img "$WORK_DIR/system.img"
 
@@ -159,6 +164,7 @@ rm -f "$WORK_DIR/base.iso"
 
 if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
   echo "$PC_SECUREBOOT_KEY_B64" | base64 -d > "$WORK_DIR/keys/pc-secureboot.key"
+  openssl x509 -inform DER -in keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der -out "$WORK_DIR/keys/pc-secureboot.crt"
   cp keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der "$WORK_DIR/keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der"
   VERSION_STAMP=$(echo "$RELEASE_TAG" | grep -oE '[0-9]{8}-[0-9]{4}' || date +%Y%m%d-%H%M)
   OTA_TAR="$WORK_DIR/dist/lineage-pc-update-${VERSION_STAMP}-microg.tar"
