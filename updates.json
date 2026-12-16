@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "updates": {
+    "microg": {
+      "version": "20261213-1828",
+      "build": "1797199961",
+      "url": "https://github.com/PGK-FelgoKrauz/capiva-build/releases/download/lineage-pc-microg-20261213-1828/lineage-pc-update-20261213-1828-microg.tar",
+      "size": 2073681920,
+      "sha256": "1eee6e60f8dd652684e71e67490ccf86230cae2f7a30df9d3657d9cd35a0030b"
+    }
+  },
+  "patches": [],
+  "addons": []
+}

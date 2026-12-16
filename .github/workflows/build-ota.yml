@@ -96,36 +96,36 @@ jobs:
         if: steps.detect.outputs.should_build == 'true'
         run: |
           python3 - << 'PYEOF'
-            import json, hashlib, os, glob
-            tar_path = glob.glob('work/dist/lineage-pc-update-*-microg.tar')[0]
-            tar_name = tar_path.split('/')[-1]
-            tag = '${{ steps.detect.outputs.tag }}'
-            version = tar_name.replace('lineage-pc-update-', '').replace('-microg.tar', '')
-            props = open('work/build.prop', encoding='utf-8').read()
-            build_utc = next((l.split('=',1)[1].strip() for l in props.splitlines() if l.startswith('ro.system.build.date.utc=')), '0')
-            h = hashlib.sha256()
-            with open(tar_path, 'rb') as f:
-                for chunk in iter(lambda: f.read(1 << 20), b''):
-                    h.update(chunk)
-            tar_size = os.path.getsize(tar_path)
-            tar_sha256 = h.hexdigest()
-            catalog = {
-                'format': 1,
-                'updates': {
-                    'microg': {
-                        'version': version,
-                        'build': build_utc,
-                        'url': f'https://github.com/${{ github.repository }}/releases/download/{tag}/{tar_name}',
-                        'size': tar_size,
-                        'sha256': tar_sha256
-                    }
-                },
-                'patches': [],
-                'addons': []
-            }
-            with open('updates.json', 'w') as f:
-                json.dump(catalog, f, indent=2)
-                f.write('\n')
+          import json, hashlib, os, glob
+          tar_path = glob.glob('work/dist/lineage-pc-update-*-microg.tar')[0]
+          tar_name = tar_path.split('/')[-1]
+          tag = '${{ steps.detect.outputs.tag }}'
+          version = tar_name.replace('lineage-pc-update-', '').replace('-microg.tar', '')
+          props = open('work/build.prop', encoding='utf-8').read()
+          build_utc = next((l.split('=',1)[1].strip() for l in props.splitlines() if l.startswith('ro.system.build.date.utc=')), '0')
+          h = hashlib.sha256()
+          with open(tar_path, 'rb') as f:
+              for chunk in iter(lambda: f.read(1 << 20), b''):
+                  h.update(chunk)
+          tar_size = os.path.getsize(tar_path)
+          tar_sha256 = h.hexdigest()
+          catalog = {
+              'format': 1,
+              'updates': {
+                  'microg': {
+                      'version': version,
+                      'build': build_utc,
+                      'url': f'https://github.com/${{ github.repository }}/releases/download/{tag}/{tar_name}',
+                      'size': tar_size,
+                      'sha256': tar_sha256
+                  }
+              },
+              'patches': [],
+              'addons': []
+          }
+          with open('updates.json', 'w') as f:
+              json.dump(catalog, f, indent=2)
+              f.write('\n')
           PYEOF
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
