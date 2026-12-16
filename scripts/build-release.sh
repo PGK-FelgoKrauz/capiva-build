@@ -5,7 +5,7 @@ BASE_ISO_URL="${1:?Falta URL de la ISO base de lineage-pc-microg}"
 RELEASE_TAG="${2:-$(date +%Y%m%d-%H%M)}"
 BUILD_STAGE="${BUILD_STAGE:-all}"
 WORK_DIR="$(pwd)/work"
-mkdir -p "$WORK_DIR/kernel-out" "$WORK_DIR/dist" "$WORK_DIR/keys" "$WORK_DIR/apk-work" "$WORK_DIR/iso-work"
+mkdir -p "$WORK_DIR/kernel-out" "$WORK_DIR/dist" "$WORK_DIR/keys" "$WORK_DIR/apk-work" "$WORK_DIR/sys-mnt"
 
 if [ "$BUILD_STAGE" = "all" ] || [ "$BUILD_STAGE" = "kernel" ]; then
   if [ -f "$WORK_DIR/kernel-out/bzImage" ] && [ -d "$WORK_DIR/modules-install/lib/modules" ]; then
@@ -46,22 +46,20 @@ echo "[3/7] Descargando ISO base..."
 df -h "$WORK_DIR"
 curl -L "$BASE_ISO_URL" -o "$WORK_DIR/base.iso"
 
-echo "[4/7] Remasterizando ISO con kernel y módulos personalizados..."
+echo "[4/7] Extrayendo system.img (EROFS) y clonando herramientas upstream..."
 git clone --depth 1 https://github.com/mateusseiboth/android_device_pc_x86_64.git "$WORK_DIR/device_pc"
-sed -i -E "s/(['\"])dumpe2fs\\1,[[:space:]]*(['\"])-h\\2/'debugfs', '-R', 'stats'/g" "$WORK_DIR/device_pc/iso/remaster_iso.py"
-python3 "$WORK_DIR/device_pc/iso/remaster_iso.py" \
-  "$WORK_DIR/base.iso" \
-  "$WORK_DIR/remastered-kernel.iso" \
-  --kernel "$WORK_DIR/kernel-out/bzImage" \
-  --modules "$MOD_REL_DIR" \
-  --work "$WORK_DIR/iso-work"
-rm -f "$WORK_DIR/base.iso"
-
-echo "[5/7] Inyectando Vendor_0002_Product_000e.idc y parcheando PcInstaller.apk en system.img..."
-xorriso -osirrox on -indev "$WORK_DIR/remastered-kernel.iso" \
+xorriso -osirrox on -indev "$WORK_DIR/base.iso" \
   -extract /lineage/system.img "$WORK_DIR/system.img"
 
-debugfs -w -R "dump /system/system_ext/priv-app/PcInstaller/PcInstaller.apk $WORK_DIR/apk-work/orig.apk" "$WORK_DIR/system.img"
+sudo mount -t erofs -o loop,ro "$WORK_DIR/system.img" "$WORK_DIR/sys-mnt"
+sudo rm -rf "$WORK_DIR/sys-root"
+sudo mkdir -p "$WORK_DIR/sys-root"
+sudo cp -a --preserve=all "$WORK_DIR/sys-mnt/." "$WORK_DIR/sys-root/"
+sudo umount "$WORK_DIR/sys-mnt"
+rm -f "$WORK_DIR/system.img"
+
+echo "[5/7] Parcheando PcInstaller.apk, inyectando módulos del kernel y Vendor_0002_Product_000e.idc..."
+cp "$WORK_DIR/sys-root/system/system_ext/priv-app/PcInstaller/PcInstaller.apk" "$WORK_DIR/apk-work/orig.apk"
 
 python3 - "$WORK_DIR/apk-work" << 'INNER_PY'
 import sys, zipfile, zlib, hashlib
@@ -95,35 +93,69 @@ APKSIGNER=$(find /usr/lib/android-sdk /opt/android-sdk -name "apksigner" 2>/dev/
 "$APKSIGNER" sign --key "$WORK_DIR/apk-work/platform.pk8" --cert "$WORK_DIR/apk-work/platform.x509.pem" \
   --out "$WORK_DIR/apk-work/patched.apk" "$WORK_DIR/apk-work/unsigned.apk"
 
-debugfs -w "$WORK_DIR/system.img" << DEBUGFS_EOF
-cd /system/vendor/usr/idc
-rm Vendor_0002_Product_000e.idc
-write patches/device/Vendor_0002_Product_000e.idc Vendor_0002_Product_000e.idc
-set_inode_field Vendor_0002_Product_000e.idc uid 0
-set_inode_field Vendor_0002_Product_000e.idc gid 0
-set_inode_field Vendor_0002_Product_000e.idc mode 0100644
-ea_set Vendor_0002_Product_000e.idc security.selinux u:object_r:vendor_idc_file:s0\000
-cd /system/system_ext/priv-app/PcInstaller
-rm PcInstaller.apk
-write $WORK_DIR/apk-work/patched.apk PcInstaller.apk
-set_inode_field PcInstaller.apk uid 0
-set_inode_field PcInstaller.apk gid 0
-set_inode_field PcInstaller.apk mode 0100644
-ea_set PcInstaller.apk security.selinux u:object_r:system_file:s0\000
-DEBUGFS_EOF
+sudo python3 - "$WORK_DIR" "$MOD_REL_DIR" "$(pwd)/patches/device/Vendor_0002_Product_000e.idc" << 'EROFS_PY'
+import os, sys, shutil
+from pathlib import Path
 
-SYS_SIZE=$(stat -c%s "$WORK_DIR/system.img")
-if [ $((SYS_SIZE % 262144)) -eq 0 ]; then
-  truncate -s +4K "$WORK_DIR/system.img"
-  resize2fs "$WORK_DIR/system.img"
-fi
-e2fsck -fy "$WORK_DIR/system.img" || true
+work = Path(sys.argv[1])
+mod_rel_dir = Path(sys.argv[2])
+idc_src = Path(sys.argv[3])
+sys_root = work / "sys-root"
 
-echo "[6/7] Generando ISO final y paquete OTA oficial (.tar)..."
-xorriso -indev "$WORK_DIR/remastered-kernel.iso" \
+sys.path.insert(0, str(work / "device_pc" / "iso"))
+import remaster_iso
+
+def install_file(src: Path, dst: Path, selinux_label: str, mode: int = 0o644):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    shutil.copy2(src, dst)
+    os.chown(dst, 0, 0)
+    os.chmod(dst, mode)
+    os.setxattr(dst, b"security.selinux", selinux_label.encode() + b"\x00")
+
+# 1. Reemplazar módulos del kernel y generar índices (modules.dep/alias/softdep/load)
+mod_dst = sys_root / "system/vendor/lib/modules"
+official_load = (mod_dst / "modules.load").read_text().split()
+modules = remaster_iso.flat_modules(mod_rel_dir)
+idx_work = work / "mod-indexes"
+idx_work.mkdir(parents=True, exist_ok=True)
+indexes = remaster_iso.make_indexes(modules, official_load, idx_work)
+
+for f in list(mod_dst.iterdir()):
+    if f.is_file() or f.is_symlink():
+        f.unlink()
+
+for name, src in list(modules.items()) + list(indexes.items()):
+    install_file(src, mod_dst / name, "u:object_r:vendor_file:s0")
+
+# 2. Inyectar Vendor_0002_Product_000e.idc
+install_file(
+    idc_src,
+    sys_root / "system/vendor/usr/idc/Vendor_0002_Product_000e.idc",
+    "u:object_r:vendor_idc_file:s0",
+)
+
+# 3. Inyectar PcInstaller.apk parcheado y firmado
+install_file(
+    work / "apk-work/patched.apk",
+    sys_root / "system/system_ext/priv-app/PcInstaller/PcInstaller.apk",
+    "u:object_r:system_file:s0",
+)
+print(f"Inyectados {len(modules)} módulos, IDC y PcInstaller.apk en sys-root.")
+EROFS_PY
+
+echo "[6/7] Reempaquetando system.img (EROFS), ISO final y paquete OTA oficial (.tar)..."
+sudo mkfs.erofs -zlz4hc "$WORK_DIR/system.img" "$WORK_DIR/sys-root"
+sudo chown "$(id -u):$(id -g)" "$WORK_DIR/system.img"
+sudo rm -rf "$WORK_DIR/sys-root"
+
+xorriso -indev "$WORK_DIR/base.iso" \
   -outdev "$WORK_DIR/dist/lineage-pc-microg-ideapad100s.iso" \
   -boot_image any replay \
+  -update "$WORK_DIR/kernel-out/bzImage" /lineage/kernel \
   -update "$WORK_DIR/system.img" /lineage/system.img
+rm -f "$WORK_DIR/base.iso"
 
 if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
   echo "$PC_SECUREBOOT_KEY_B64" | base64 -d > "$WORK_DIR/keys/pc-secureboot.key"
