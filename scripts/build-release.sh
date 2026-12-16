@@ -133,8 +133,9 @@ sudo umount "$WORK_DIR/sys-mnt"
 rm -f "$WORK_DIR/system.img"
 
 echo "[5/7] Parcheando PcInstaller.apk, inyectando módulos del kernel y Vendor_0002_Product_000e.idc..."
-cp "$WORK_DIR/sys-root/system/build.prop" "$WORK_DIR/build.prop"
-cp "$WORK_DIR/sys-root/system/system_ext/priv-app/PcInstaller/PcInstaller.apk" "$WORK_DIR/apk-work/orig.apk"
+sudo cp "$WORK_DIR/sys-root/system/build.prop" "$WORK_DIR/build.prop"
+sudo cp "$WORK_DIR/sys-root/system/system_ext/priv-app/PcInstaller/PcInstaller.apk" "$WORK_DIR/apk-work/orig.apk"
+sudo chown "$(id -u):$(id -g)" "$WORK_DIR/build.prop" "$WORK_DIR/apk-work/orig.apk"
 
 python3 - "$WORK_DIR/apk-work" << 'INNER_PY'
 import sys, zipfile, zlib, hashlib
