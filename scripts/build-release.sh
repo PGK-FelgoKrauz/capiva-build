@@ -39,6 +39,7 @@ curl -L "$BASE_ISO_URL" -o "$WORK_DIR/base.iso"
 
 echo "[4/7] Remasterizando ISO con kernel y módulos personalizados..."
 git clone --depth 1 https://github.com/mateusseiboth/android_device_pc_x86_64.git "$WORK_DIR/device_pc"
+git -C "$WORK_DIR/device_pc" apply "$(pwd)/patches/device/0002-remaster-use-debugfs-for-free-space.patch"
 python3 "$WORK_DIR/device_pc/iso/remaster_iso.py" \
   "$WORK_DIR/base.iso" \
   "$WORK_DIR/remastered-kernel.iso" \
