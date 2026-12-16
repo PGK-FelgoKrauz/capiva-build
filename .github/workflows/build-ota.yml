@@ -90,20 +90,25 @@ jobs:
           name: "CapivaOS IdeaPad 100S ${{ steps.detect.outputs.tag }}"
           files: |
             work/dist/lineage-pc-update-*.tar
-            work/dist/lineage-pc-microg-ideapad100s.iso
+            work/dist/lineage-pc-microg-ideapad100s.iso*
             work/dist/SHA256SUMS.txt
       - name: Actualizar catálogo updates.json en main
         if: steps.detect.outputs.should_build == 'true'
         run: |
           python3 - << 'PYEOF'
-            import json, hashlib, subprocess, glob
+            import json, hashlib, os, glob
             tar_path = glob.glob('work/dist/lineage-pc-update-*-microg.tar')[0]
             tar_name = tar_path.split('/')[-1]
             tag = '${{ steps.detect.outputs.tag }}'
             version = tar_name.replace('lineage-pc-update-', '').replace('-microg.tar', '')
-            props = subprocess.check_output(['debugfs', '-R', 'cat /system/build.prop', 'work/system.img'], text=True)
+            props = open('work/build.prop', encoding='utf-8').read()
             build_utc = next((l.split('=',1)[1].strip() for l in props.splitlines() if l.startswith('ro.system.build.date.utc=')), '0')
-            data = open(tar_path, 'rb').read()
+            h = hashlib.sha256()
+            with open(tar_path, 'rb') as f:
+                for chunk in iter(lambda: f.read(1 << 20), b''):
+                    h.update(chunk)
+            tar_size = os.path.getsize(tar_path)
+            tar_sha256 = h.hexdigest()
             catalog = {
                 'format': 1,
                 'updates': {
@@ -111,8 +116,8 @@ jobs:
                         'version': version,
                         'build': build_utc,
                         'url': f'https://github.com/${{ github.repository }}/releases/download/{tag}/{tar_name}',
-                        'size': len(data),
-                        'sha256': hashlib.sha256(data).hexdigest()
+                        'size': tar_size,
+                        'sha256': tar_sha256
                     }
                 },
                 'patches': [],
@@ -126,4 +131,5 @@ jobs:
           git config user.email 'github-actions[bot]@users.noreply.github.com'
           git add updates.json
           git commit -m "Actualizar catálogo OTA updates.json (${{ steps.detect.outputs.tag }})"
+          git pull --rebase origin main
           git push

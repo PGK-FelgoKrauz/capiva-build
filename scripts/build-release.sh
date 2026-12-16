@@ -23,9 +23,9 @@ if [ "$BUILD_STAGE" = "all" ] || [ "$BUILD_STAGE" = "kernel" ]; then
 
     if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
       echo "$PC_SECUREBOOT_KEY_B64" | base64 -d > "$WORK_DIR/keys/pc-secureboot.key"
-      openssl x509 -inform DER -in keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der -out "$WORK_DIR/keys/pc-secureboot.crt"
-      cat "$WORK_DIR/keys/pc-secureboot.key" "$WORK_DIR/keys/pc-secureboot.crt" > "$WORK_DIR/keys/pc-secureboot.pem"
-      sed -i "s|^CONFIG_MODULE_SIG_KEY=.*|CONFIG_MODULE_SIG_KEY=\"$WORK_DIR/keys/pc-secureboot.pem\"|" "$WORK_DIR/out-kernel/.config"
+      openssl x509 -inform DER -in keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der -out "$WORK_DIR/keys/pc-secureboot.pem"
+      cat "$WORK_DIR/keys/pc-secureboot.key" "$WORK_DIR/keys/pc-secureboot.pem" > "$WORK_DIR/keys/pc-secureboot-kernel.pem"
+      sed -i "s|^CONFIG_MODULE_SIG_KEY=.*|CONFIG_MODULE_SIG_KEY=\"$WORK_DIR/keys/pc-secureboot-kernel.pem\"|" "$WORK_DIR/out-kernel/.config"
     else
       sed -i 's|^CONFIG_MODULE_SIG_KEY=.*|CONFIG_MODULE_SIG_KEY="certs/signing_key.pem"|' "$WORK_DIR/out-kernel/.config"
     fi
@@ -42,17 +42,71 @@ fi
 
 MOD_REL_DIR=$(find "$WORK_DIR/modules-install/lib/modules" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 
-echo "[Pre-flight] Clonando herramientas upstream y verificando dependencias..."
-rm -rf "$WORK_DIR/device_pc"
+echo "[Pre-flight] Clonando herramientas upstream y validando todo el pipeline antes de descargar la ISO..."
+rm -rf "$WORK_DIR/device_pc" "$WORK_DIR/preflight"
 git clone --depth 1 https://github.com/mateusseiboth/android_device_pc_x86_64.git "$WORK_DIR/device_pc"
-for bin in xorriso mkfs.erofs apksigner sbsign depmod openssl; do command -v "$bin" >/dev/null || { echo "Falta binario: $bin"; exit 1; }; done
-python3 -c "import sys; sys.path.insert(0, '$WORK_DIR/device_pc/iso'); import make_update, remaster_iso; print('Dependencias Python OK')"
+
+for bin in xorriso mkfs.erofs apksigner sbsign sbverify depmod openssl zstd cpio cc; do
+  command -v "$bin" >/dev/null || { echo "Falta binario requerido: $bin"; exit 1; }
+done
+
+# Parchear read_props en make_update.py para leer build.prop desde archivo en sistemas EROFS (sin debugfs)
+python3 - "$WORK_DIR/device_pc/iso/make_update.py" << 'PATCH_PY'
+import sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = "    out = subprocess.run(['debugfs', '-R', 'cat /system/build.prop', str(image)], capture_output=True,\n                         text=True).stdout"
+new = (
+    "    if os.environ.get('CAPIVA_BUILD_PROP'):\n"
+    "        out = Path(os.environ['CAPIVA_BUILD_PROP']).read_text(encoding='utf-8')\n"
+    "    else:\n"
+    "        out = subprocess.run(['debugfs', '-R', 'cat /system/build.prop', str(image)], capture_output=True,\n"
+    "                             text=True).stdout"
+)
+assert old in s, "No se encontró read_props en make_update.py"
+p.write_text(s.replace(old, new, 1), encoding="utf-8")
+PATCH_PY
+
+if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
+  echo "$PC_SECUREBOOT_KEY_B64" | base64 -d > "$WORK_DIR/keys/pc-secureboot.key"
+  cp keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der "$WORK_DIR/keys/pc-secureboot.der"
+  openssl x509 -inform DER -in "$WORK_DIR/keys/pc-secureboot.der" -out "$WORK_DIR/keys/pc-secureboot.pem"
+fi
+
+mkdir -p "$WORK_DIR/preflight"
+PC_SECUREBOOT_KEYS="$WORK_DIR/keys" python3 - "$WORK_DIR" << 'PREFLIGHT_PY'
+import os, sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+pre = work / "preflight"
+sys.path.insert(0, str(work / "device_pc/iso"))
+sys.path.insert(0, str(work / "device_pc/secureboot"))
+
+import make_update, remaster_iso, build_iso, secureboot
+
+# 1. Validar compilación estática de pc-init y empaquetado initrd.img
+info = make_update.add_initrd(pre)
+assert info["size"] > 0, "initrd.img de prueba vacío"
+print(f"[Pre-flight] build_initrd OK ({info['size']} bytes)")
+
+# 2. Validar claves Secure Boot, sbsign, sbverify y firma de manifiesto
+if os.environ.get("PC_SECUREBOOT_KEY_B64"):
+    keys = secureboot.require_keys(secureboot.find_keys_dir())
+    build_iso.sign(keys, work / "kernel-out/bzImage", pre / "kernel.signed")
+    make_update.sign_manifest(b'{"preflight":true}', pre)
+    assert (pre / "manifest.sig").stat().st_size > 0
+    print("[Pre-flight] Claves Secure Boot, sbsign, sbverify y openssl sign OK")
+PREFLIGHT_PY
+rm -rf "$WORK_DIR/preflight"
 
 echo "[3/7] Descargando ISO base..."
 df -h "$WORK_DIR"
 curl -L "$BASE_ISO_URL" -o "$WORK_DIR/base.iso"
 
-echo "[4/7] Extrayendo system.img (EROFS) y clonando herramientas upstream..."
+echo "[4/7] Extrayendo system.img (EROFS)..."
 xorriso -osirrox on -indev "$WORK_DIR/base.iso" \
   -extract /lineage/system.img "$WORK_DIR/system.img"
 
@@ -64,6 +118,7 @@ sudo umount "$WORK_DIR/sys-mnt"
 rm -f "$WORK_DIR/system.img"
 
 echo "[5/7] Parcheando PcInstaller.apk, inyectando módulos del kernel y Vendor_0002_Product_000e.idc..."
+cp "$WORK_DIR/sys-root/system/build.prop" "$WORK_DIR/build.prop"
 cp "$WORK_DIR/sys-root/system/system_ext/priv-app/PcInstaller/PcInstaller.apk" "$WORK_DIR/apk-work/orig.apk"
 
 python3 - "$WORK_DIR/apk-work" << 'INNER_PY'
@@ -107,7 +162,7 @@ mod_rel_dir = Path(sys.argv[2])
 idc_src = Path(sys.argv[3])
 sys_root = work / "sys-root"
 
-sys.path.insert(0, str(work / "device_pc" / "iso"))
+sys.path.insert(0, str(work / "device_pc/iso"))
 import remaster_iso
 
 def install_file(src: Path, dst: Path, selinux_label: str, mode: int = 0o644):
@@ -151,30 +206,56 @@ print(f"Inyectados {len(modules)} módulos, IDC y PcInstaller.apk en sys-root.")
 EROFS_PY
 
 echo "[6/7] Reempaquetando system.img (EROFS), ISO final y paquete OTA oficial (.tar)..."
-sudo mkfs.erofs -zlz4hc "$WORK_DIR/system.img" "$WORK_DIR/sys-root"
+sudo mkfs.erofs -zlz4hc,12 "$WORK_DIR/system.img" "$WORK_DIR/sys-root"
 sudo chown "$(id -u):$(id -g)" "$WORK_DIR/system.img"
 sudo rm -rf "$WORK_DIR/sys-root"
 
+# Evitar múltiplo exacto de 256 KiB (requisito de make_update.py / pc-installd)
+SYS_SIZE=$(stat -c%s "$WORK_DIR/system.img")
+if [ $((SYS_SIZE % 262144)) -eq 0 ]; then
+  truncate -s +4K "$WORK_DIR/system.img"
+  echo "system.img ajustado (+4K) para evitar múltiplo de 256 KiB."
+fi
+
+ISO_KERNEL="$WORK_DIR/kernel-out/bzImage"
+if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
+  sbsign --key "$WORK_DIR/keys/pc-secureboot.key" --cert "$WORK_DIR/keys/pc-secureboot.pem" \
+    --output "$WORK_DIR/kernel-signed" "$WORK_DIR/kernel-out/bzImage"
+  ISO_KERNEL="$WORK_DIR/kernel-signed"
+fi
+
+ISO_OUT="$WORK_DIR/dist/lineage-pc-microg-ideapad100s.iso"
 xorriso -indev "$WORK_DIR/base.iso" \
-  -outdev "$WORK_DIR/dist/lineage-pc-microg-ideapad100s.iso" \
+  -outdev "$ISO_OUT" \
   -boot_image any replay \
-  -update "$WORK_DIR/kernel-out/bzImage" /lineage/kernel \
+  -update "$ISO_KERNEL" /lineage/kernel \
   -update "$WORK_DIR/system.img" /lineage/system.img
 rm -f "$WORK_DIR/base.iso"
 
+# GitHub Releases limita cada archivo a 2 GiB (2,147,483,648 bytes)
+ISO_SIZE=$(stat -c%s "$ISO_OUT")
+if [ "$ISO_SIZE" -gt 2000000000 ]; then
+  echo "ISO de $((ISO_SIZE >> 20)) MiB supera el límite de GitHub Releases; dividiendo en partes de 1900 MiB..."
+  split -b 1900M "$ISO_OUT" "${ISO_OUT}.part"
+  rm -f "$ISO_OUT"
+fi
+
 if [ -n "${PC_SECUREBOOT_KEY_B64:-}" ]; then
-  echo "$PC_SECUREBOOT_KEY_B64" | base64 -d > "$WORK_DIR/keys/pc-secureboot.key"
-  openssl x509 -inform DER -in keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der -out "$WORK_DIR/keys/pc-secureboot.crt"
-  cp keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der "$WORK_DIR/keys/ENROLL_THIS_KEY_IN_MOKMANAGER.der"
   VERSION_STAMP=$(echo "$RELEASE_TAG" | grep -oE '[0-9]{8}-[0-9]{4}' || date +%Y%m%d-%H%M)
   OTA_TAR="$WORK_DIR/dist/lineage-pc-update-${VERSION_STAMP}-microg.tar"
-  PC_SECUREBOOT_KEYS="$WORK_DIR/keys" python3 "$WORK_DIR/device_pc/iso/make_update.py" update \
+  CAPIVA_BUILD_PROP="$WORK_DIR/build.prop" PC_SECUREBOOT_KEYS="$WORK_DIR/keys" \
+    python3 "$WORK_DIR/device_pc/iso/make_update.py" update \
     "$OTA_TAR" \
     --system "$WORK_DIR/system.img" \
     --flavor microg \
     --kernel "$WORK_DIR/kernel-out/bzImage" \
     --version "$VERSION_STAMP"
+  TAR_SIZE=$(stat -c%s "$OTA_TAR")
+  echo "Paquete OTA generado: $OTA_TAR ($((TAR_SIZE >> 20)) MiB)"
+  if [ "$TAR_SIZE" -ge 2147483648 ]; then
+    echo "ADVERTENCIA: El .tar OTA ($TAR_SIZE bytes) supera el límite de 2 GiB de GitHub Releases."
+  fi
 fi
 
 echo "[7/7] Generando checksums..."
-sha256sum "$WORK_DIR/dist/"* > "$WORK_DIR/dist/SHA256SUMS.txt"
+(cd "$WORK_DIR/dist" && sha256sum * > SHA256SUMS.txt)
