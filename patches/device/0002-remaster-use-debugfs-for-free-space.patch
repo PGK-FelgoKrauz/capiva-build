@@ -1,6 +1,8 @@
 diff --git a/iso/remaster_iso.py b/iso/remaster_iso.py
 --- a/iso/remaster_iso.py
 +++ b/iso/remaster_iso.py
-@@ -132 +132 @@
+@@ -131,3 +131,3 @@ def free_bytes(image):
+ def free_bytes(image):
 -    head = run(['dumpe2fs', '-h', str(image)], stderr=subprocess.DEVNULL)
 +    head = run(['debugfs', '-R', 'stats', str(image)])
+     value = {k.strip(): v.strip() for k, v in (line.split(':', 1) for line in head.splitlines() if ':' in line)}
