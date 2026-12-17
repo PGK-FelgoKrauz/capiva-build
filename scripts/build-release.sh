@@ -31,9 +31,9 @@ if [ "$BUILD_STAGE" = "all" ] || [ "$BUILD_STAGE" = "kernel" ]; then
     fi
 
     echo "[2/7] Compilando bzImage y módulos..."
-    make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" olddefconfig
-    make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" -j"$(nproc)" bzImage modules
-    make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" INSTALL_MOD_PATH="$WORK_DIR/modules-install" modules_install
+    make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" LLVM=1 olddefconfig
+    make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" LLVM=1 -j"$(nproc)" bzImage modules
+    make -C "$WORK_DIR/kernel-pc" O="$WORK_DIR/out-kernel" LLVM=1 INSTALL_MOD_PATH="$WORK_DIR/modules-install" modules_install
     cp "$WORK_DIR/out-kernel/arch/x86/boot/bzImage" "$WORK_DIR/kernel-out/bzImage"
     rm -rf "$WORK_DIR/kernel-pc" "$WORK_DIR/out-kernel"
   fi
@@ -119,7 +119,11 @@ rm -rf "$WORK_DIR/preflight"
 
 echo "[3/7] Descargando ISO base..."
 df -h "$WORK_DIR"
-curl -L "$BASE_ISO_URL" -o "$WORK_DIR/base.iso"
+if [ "${KEEP_BASE_ISO:-0}" = "1" ] && [ -s "$WORK_DIR/base.iso" ]; then
+  echo "Reutilizando $WORK_DIR/base.iso existente."
+else
+  curl -L "$BASE_ISO_URL" -o "$WORK_DIR/base.iso"
+fi
 
 echo "[4/7] Extrayendo system.img (EROFS)..."
 xorriso -osirrox on -indev "$WORK_DIR/base.iso" \
@@ -247,7 +251,7 @@ xorriso -indev "$WORK_DIR/base.iso" \
   -boot_image any replay \
   -update "$ISO_KERNEL" /lineage/kernel \
   -update "$WORK_DIR/system.img" /lineage/system.img
-rm -f "$WORK_DIR/base.iso"
+[ "${KEEP_BASE_ISO:-0}" = "1" ] || rm -f "$WORK_DIR/base.iso"
 
 # GitHub Releases limita cada archivo a 2 GiB (2,147,483,648 bytes)
 ISO_SIZE=$(stat -c%s "$ISO_OUT")
